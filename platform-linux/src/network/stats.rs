@@ -67,8 +67,10 @@ pub fn transfer_rates(
         };
 
         let elapsed = cached_stats.update_timestamp.elapsed().as_secs_f32();
-        tx_rate_bps = (tx_total_bytes - prev_tx_bytes) as f32 / elapsed;
-        rx_rate_bps = (rx_total_bytes - prev_rx_bytes) as f32 / elapsed;
+        if elapsed > 0.0 {
+            tx_rate_bps = (tx_total_bytes - prev_tx_bytes) as f32 / elapsed;
+            rx_rate_bps = (rx_total_bytes - prev_rx_bytes) as f32 / elapsed;
+        }
 
         cached_stats.tx_bytes = tx_total_bytes;
         cached_stats.rx_bytes = rx_total_bytes;
