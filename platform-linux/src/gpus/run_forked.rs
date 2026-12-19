@@ -32,10 +32,7 @@ use std::os::unix::net::UnixStream;
 
 use anyhow::anyhow;
 use nix::{
-    sys::{
-        signal::{kill, Signal},
-        wait::waitpid,
-    },
+    sys::wait::waitpid,
     unistd::{fork, ForkResult},
 };
 use serde::{de::DeserializeOwned, Serialize};
@@ -67,7 +64,9 @@ where
 
             if read_result.is_err() {
                 // Ensure a hung child does not block waitpid indefinitely or remain as a zombie.
-                let _ = kill(child, Signal::SIGKILL);
+                unsafe {
+                    nix::libc::kill(child.as_raw(), nix::libc::SIGKILL);
+                }
             }
             let _ = waitpid(child, None);
 
