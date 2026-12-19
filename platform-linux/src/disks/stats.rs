@@ -154,6 +154,9 @@ impl Stats {
 
     pub fn update(&mut self, other: &Stats, disk: &mut Disk) {
         let elapsed = other.read_time.elapsed().as_secs_f32();
+        if elapsed <= 0.0 {
+            return;
+        }
 
         // Do what iostats %util does; take the time the disk had at least one ongoing request and
         // divide it by the time elapsed since the last read. This gives us the percentage of time
