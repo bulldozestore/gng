@@ -35,7 +35,7 @@ use magpie_platform::processes::{NetworkStatsError, PermissionsError, Process};
 use crate::processes::mem_hybrid::{hybrid_pss, MemoryMaps};
 use crate::util::async_runtime;
 pub use linux_process::ProcessStats;
-pub use manager::ProcessManager;
+pub use manager::{send_verified_signals_cli, ProcessManager};
 
 mod io;
 mod linux_process;

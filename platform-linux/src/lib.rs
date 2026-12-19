@@ -33,6 +33,7 @@ mod memory;
 mod network;
 mod npus;
 mod processes;
+pub use processes::send_verified_signals_cli;
 mod services;
 mod setup_script;
 pub mod smbios;

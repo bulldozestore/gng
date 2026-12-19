@@ -376,10 +376,24 @@ fn main() -> magpie_platform::Result<()> {
 
         #[arg(long)]
         test: bool,
+
+        #[arg(long)]
+        signal: Option<i32>,
+
+        #[arg(long = "target", value_name = "PID:STARTTIME")]
+        targets: Vec<String>,
     }
 
     let mut args = Args::parse();
     if args.test {
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(sig) = args.signal {
+        if let Err(e) = magpie_platform_os::send_verified_signals_cli(sig, &args.targets) {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
         return Ok(());
     }
 
