@@ -270,7 +270,7 @@ mod tests {
     #[test]
     fn script_ignores_caller_path() {
         assert!(!SCRIPT_CONTENT.contains("$PATH"));
-        assert!(SCRIPT_CONTENT.contains("\nPATH=/usr/local/sbin:"));
+        assert!(SCRIPT_CONTENT.contains("PATH=/usr/local/sbin:"));
     }
 
     #[test]

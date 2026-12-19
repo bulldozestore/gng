@@ -259,7 +259,17 @@ pub fn read_memory_device_info(devices: &mut Vec<MemoryDevice>) -> u64 {
 fn parse_memory_device_info(cmd_output: &str, devices: &mut Vec<MemoryDevice>) -> u64 {
     let mut cmd_output_str = cmd_output.trim();
     let mut module_index = 0; // Index for what RAM module we are working with
-    let mut max_devices: u64 = 0;
+    let mut max_devices: u64 = cmd_output
+        .lines()
+        .find_map(|line| {
+            let (k, v) = line.trim().split_once('=')?;
+            if k.trim() == "MEMORY_ARRAY_NUM_DEVICES" {
+                v.trim().parse::<u64>().ok()
+            } else {
+                None
+            }
+        })
+        .unwrap_or(0);
 
     while !cmd_output_str.is_empty() {
         let mem_dev_string = format!("MEMORY_DEVICE_{}_", module_index);
