@@ -31,8 +31,8 @@ use magpie_platform::setup_script::{RunResult, ScriptName};
 
 use crate::util::{is_snap, ELEVATION_COMMAND};
 
-const SCRIPT_NAME: &str = "missioncenter-magpie-setup";
-const SCRIPT_CONTENT: &str = include_str!("../bin/missioncenter-magpie-setup-linux");
+const SCRIPT_NAME: &str = "coruja-magpie-setup";
+const SCRIPT_CONTENT: &str = include_str!("../bin/coruja-magpie-setup-linux");
 const EXIT_STEPS_SKIPPED: i32 = 3;
 
 pub struct SetupScript;
@@ -311,7 +311,7 @@ mod tests {
 
     #[test]
     fn manual_command_uses_sudo_or_su() {
-        let file = "/run/user/1000/missioncenter/missioncenter-magpie-setup";
+        let file = "/run/user/1000/missioncenter/coruja-magpie-setup";
         assert_eq!(manual_command(file, false, true), format!("sudo sh {file}"));
         assert_eq!(
             manual_command(file, true, true),

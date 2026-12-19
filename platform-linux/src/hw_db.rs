@@ -34,11 +34,11 @@ fn hardware_db() -> &'static Path {
                         "Failed to canonicalize hardware database location: {e}. \
                          Using default location"
                     );
-                    PathBuf::from("/usr/share/missioncenter/hw.db")
+                    PathBuf::from("/usr/share/coruja-task-monitor/hw.db")
                 })
             } else {
                 log::debug!("MC_MAGPIE_HW_DB not set, using default hardware database location");
-                PathBuf::from("/usr/share/missioncenter/hw.db")
+                PathBuf::from("/usr/share/coruja-task-monitor/hw.db")
             }
         })
         .as_path()
