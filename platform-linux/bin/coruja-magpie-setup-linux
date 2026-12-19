@@ -103,10 +103,10 @@ ensure_state_dir() {
         return 1
     fi
     if [ ! -d "$state_dir" ]; then
-        mkdir -p "$state_dir" && chmod 700 "$state_dir" || {
+        if ! mkdir -p "$state_dir" || ! chmod 700 "$state_dir"; then
             fail "Failed to create private state directory: $state_dir"
             return 1
-        }
+        fi
     fi
     validate_safe_dir "$state_dir" 1 || {
         failed=1
@@ -193,11 +193,11 @@ if [ "$1" != "--revert" ]; then
                validate_regular_file "$powercap_backup.tmp" &&
                cmp -s "$powercap_rule" "$powercap_backup.tmp" &&
                mv "$powercap_backup.tmp" "$powercap_backup"; then
-                printf '1\n' >"$powercap_had_file.tmp" && mv "$powercap_had_file.tmp" "$powercap_had_file" || {
+                if ! printf '1\n' >"$powercap_had_file.tmp" || ! mv "$powercap_had_file.tmp" "$powercap_had_file"; then
                     rm -f "$powercap_had_file.tmp"
                     fail "Failed to record verified backup state for $powercap_rule."
                     udev_backup_ok=0
-                }
+                fi
             else
                 rm -f "$powercap_backup.tmp"
                 fail "Failed to back up existing $powercap_rule; original rule was not modified."
@@ -208,11 +208,11 @@ if [ "$1" != "--revert" ]; then
             udev_backup_ok=0
         fi
     elif [ ! -f "$powercap_had_file" ]; then
-        printf '0\n' >"$powercap_had_file.tmp" && mv "$powercap_had_file.tmp" "$powercap_had_file" || {
+        if ! printf '0\n' >"$powercap_had_file.tmp" || ! mv "$powercap_had_file.tmp" "$powercap_had_file"; then
             rm -f "$powercap_had_file.tmp"
             fail "Failed to record state for $powercap_rule."
             udev_backup_ok=0
-        }
+        fi
     fi
 
     if [ "$udev_backup_ok" -eq 1 ]; then

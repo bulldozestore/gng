@@ -333,46 +333,22 @@ impl ServiceManager {
 
     pub fn start_service(&self, service: &str) -> Result<(), SystemDError> {
         let rt = async_runtime();
-
-        let systemd1 = self.systemd1.as_ref().clone();
-        let name = service.to_owned();
-
-        rt.spawn(async move {
-            if let Err(err) = service::start(&systemd1, &name, "fail").await {
-                log::error!("Failed to start service: {err}");
-            }
-        });
-
+        let systemd1 = self.systemd1.as_ref();
+        sync!(rt, service::start(systemd1, service, "fail"))?;
         Ok(())
     }
 
     pub fn stop_service(&self, service: &str) -> Result<(), SystemDError> {
         let rt = async_runtime();
-
-        let systemd1 = self.systemd1.as_ref().clone();
-        let name = service.to_owned();
-
-        rt.spawn(async move {
-            if let Err(err) = service::stop(&systemd1, &name, "replace").await {
-                log::error!("Failed to stop service: {err}");
-            }
-        });
-
+        let systemd1 = self.systemd1.as_ref();
+        sync!(rt, service::stop(systemd1, service, "replace"))?;
         Ok(())
     }
 
     pub fn restart_service(&self, service: &str) -> Result<(), SystemDError> {
         let rt = async_runtime();
-
-        let systemd1 = self.systemd1.as_ref().clone();
-        let service = service.to_owned();
-
-        rt.spawn(async move {
-            if let Err(err) = service::restart(&systemd1, &service, "fail").await {
-                log::error!("Failed to restart service: {err}");
-            }
-        });
-
+        let systemd1 = self.systemd1.as_ref();
+        sync!(rt, service::restart(systemd1, service, "fail"))?;
         Ok(())
     }
 
@@ -382,25 +358,12 @@ impl ServiceManager {
         systemd: &super::SystemD,
     ) -> Result<(), SystemDError> {
         let rt = async_runtime();
-
-        let systemd1 = self.systemd1.as_ref().clone();
-        let service = service.to_owned();
-        let full_refresh_required = Arc::clone(systemd.full_refresh_required());
-
-        rt.spawn(async move {
-            if let Err(err) = service::enable(&systemd1, &service).await {
-                log::error!("Failed to enable service: {err}");
-                return;
-            }
-
-            if let Err(err) = daemon_reload(&systemd1).await {
-                log::error!("Failed to reload systemd daemon: {err}");
-                return;
-            }
-
-            full_refresh_required.store(true, Ordering::Release);
-        });
-
+        let systemd1 = self.systemd1.as_ref();
+        sync!(rt, service::enable(systemd1, service))?;
+        sync!(rt, daemon_reload(systemd1))?;
+        systemd
+            .full_refresh_required()
+            .store(true, Ordering::Release);
         Ok(())
     }
 
@@ -410,25 +373,12 @@ impl ServiceManager {
         systemd: &super::SystemD,
     ) -> Result<(), SystemDError> {
         let rt = async_runtime();
-
-        let systemd1 = self.systemd1.as_ref().clone();
-        let service = service.to_owned();
-        let full_refresh_required = Arc::clone(systemd.full_refresh_required());
-
-        rt.spawn(async move {
-            if let Err(err) = service::disable(&systemd1, &service).await {
-                log::error!("Failed to enable service: {err}");
-                return;
-            }
-
-            if let Err(err) = daemon_reload(&systemd1).await {
-                log::error!("Failed to reload systemd daemon: {err}");
-                return;
-            }
-
-            full_refresh_required.store(true, Ordering::Release);
-        });
-
+        let systemd1 = self.systemd1.as_ref();
+        sync!(rt, service::disable(systemd1, service))?;
+        sync!(rt, daemon_reload(systemd1))?;
+        systemd
+            .full_refresh_required()
+            .store(true, Ordering::Release);
         Ok(())
     }
 }
