@@ -91,6 +91,7 @@ pub struct ServiceManager {
     fn_sd_journal_previous: Symbol<'static, ffi::FnSdJournalPrevious>,
     fn_sd_journal_get_data: Symbol<'static, ffi::FnSdJournalGetData>,
 
+    is_user: bool,
     boot_id: String,
 }
 
@@ -111,7 +112,7 @@ impl ServiceManager {
             }
         };
 
-        Self::new(bus)
+        Self::new(bus, false)
     }
 
     pub fn user_manager() -> Result<Self, SystemDError> {
@@ -122,10 +123,10 @@ impl ServiceManager {
             }
         };
 
-        Self::new(bus)
+        Self::new(bus, true)
     }
 
-    fn new(bus: &Connection) -> Result<Self, SystemDError> {
+    fn new(bus: &Connection, is_user: bool) -> Result<Self, SystemDError> {
         let handle = match systemd_lib() {
             Some(l) => l,
             None => {
@@ -171,6 +172,7 @@ impl ServiceManager {
             fn_sd_journal_previous,
             fn_sd_journal_get_data,
 
+            is_user,
             boot_id,
         })
     }
@@ -206,7 +208,12 @@ impl ServiceManager {
         }
 
         let mut j: *mut ffi::sd_journal = std::ptr::null_mut();
-        let ret = unsafe { (self.fn_sd_journal_open)(&mut j, ffi::SD_JOURNAL_SYSTEM) };
+        let journal_flags = if self.is_user {
+            ffi::SD_JOURNAL_CURRENT_USER
+        } else {
+            ffi::SD_JOURNAL_SYSTEM
+        };
+        let ret = unsafe { (self.fn_sd_journal_open)(&mut j, journal_flags) };
         if ret < 0 {
             let err_string = error_string(ret);
             log::error!("Failed to open journal: {}", err_string);
@@ -219,9 +226,12 @@ impl ServiceManager {
             close: self.fn_sd_journal_close.clone(),
         };
 
-        let ret = unsafe {
-            (self.fn_sd_journal_add_match)(j, format!("UNIT={}\0", name).as_ptr() as _, 0)
+        let unit_match = if self.is_user {
+            format!("_SYSTEMD_USER_UNIT={}\0", name)
+        } else {
+            format!("UNIT={}\0", name)
         };
+        let ret = unsafe { (self.fn_sd_journal_add_match)(j, unit_match.as_ptr() as _, 0) };
         if ret < 0 {
             let err_string = error_string(ret);
             log::error!("Failed to add match: {}", err_string);

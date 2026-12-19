@@ -72,10 +72,10 @@ impl magpie_platform::disks::DisksManager for DisksManager {
         let udisks2 = match &self.udisks2 {
             Some(udisks2) => udisks2,
             None => {
-                return {
-                    log::error!("No udisks2 client available while trying to eject {id}");
-                    Ok(())
-                }
+                log::error!("No udisks2 client available while trying to eject {id}");
+                return Err(DisksResponseErrorEjectFailed {
+                    blockers: Vec::new(),
+                });
             }
         };
 
@@ -85,7 +85,9 @@ impl magpie_platform::disks::DisksManager for DisksManager {
             Ok(object) => object,
             Err(e) => {
                 log::error!("Failed to find block object {id}: {e}",);
-                return Ok(());
+                return Err(DisksResponseErrorEjectFailed {
+                    blockers: Vec::new(),
+                });
             }
         };
 
@@ -93,7 +95,9 @@ impl magpie_platform::disks::DisksManager for DisksManager {
             Ok(block) => block,
             Err(e) => {
                 log::error!("Failed to find block {id}: {e}",);
-                return Ok(());
+                return Err(DisksResponseErrorEjectFailed {
+                    blockers: Vec::new(),
+                });
             }
         };
 
@@ -101,18 +105,33 @@ impl magpie_platform::disks::DisksManager for DisksManager {
             Ok(drive) => drive,
             Err(e) => {
                 log::error!("Failed to find drive for {id}: {e}");
-                return Ok(());
+                return Err(DisksResponseErrorEjectFailed {
+                    blockers: Vec::new(),
+                });
             }
         };
 
-        let part_paths = match glob(&format!("/sys/block/{id}/{id}*")) {
+        let part_entries = match glob(&format!("/sys/block/{id}/{id}*")) {
             Ok(paths) => paths,
             Err(e) => {
                 log::error!("Failed to find partition paths for {id}: {e}");
-                return Ok(());
+                return Err(DisksResponseErrorEjectFailed {
+                    blockers: Vec::new(),
+                });
+            }
+        };
+        let mut part_paths = Vec::new();
+        for entry in part_entries {
+            match entry {
+                Ok(p) => part_paths.push(p),
+                Err(e) => {
+                    log::error!("Failed to read partition entry for {id}: {e}");
+                    return Err(DisksResponseErrorEjectFailed {
+                        blockers: Vec::new(),
+                    });
+                }
             }
         }
-        .filter_map(Result::ok);
 
         let mut auth_no_user_interaction = HashMap::new();
         auth_no_user_interaction.insert("auth.no_user_interaction", true.into());
@@ -190,13 +209,25 @@ fn unmount(
         }
     };
 
-    // No filesystems, nothing to unmount
-    let Ok(fs) = sync!(rt, fsobject.filesystem()) else {
-        log::debug!("No filesystem found for `{id}`");
-        return Ok(());
+    let fs = match sync!(rt, fsobject.filesystem()) {
+        Ok(fs) => fs,
+        Err(udisks2::Error::Zbus(zbus::Error::InterfaceNotFound)) => {
+            log::debug!("No filesystem interface found for `{id}`");
+            return Ok(());
+        }
+        Err(e) => {
+            log::error!("Failed to query filesystem interface for `{id}`: {e}");
+            return Err(Vec::new());
+        }
     };
 
-    let mountpoints = sync!(rt, fs.mount_points()).unwrap_or_default();
+    let mountpoints = match sync!(rt, fs.mount_points()) {
+        Ok(mps) => mps,
+        Err(e) => {
+            log::error!("Failed to query mount points for `{id}`: {e}");
+            return Err(Vec::new());
+        }
+    };
     // No mountpoints, nothing to unmount
     if mountpoints.is_empty() {
         log::debug!("No mountpoints found for `{id}`");

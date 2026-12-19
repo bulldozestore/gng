@@ -26,7 +26,59 @@ use libc::c_int;
 use crate::util::ELEVATION_COMMAND;
 
 pub struct ProcessManager {
-    elevated_signals: Sender<(Vec<u32>, c_int)>,
+    elevated_signals: Sender<(Vec<(u32, Option<u64>)>, c_int)>,
+}
+
+fn read_proc_starttime(pid: u32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let rparen = stat.rfind(')')?;
+    let after = stat.get(rparen + 2..)?;
+    after.split_ascii_whitespace().nth(19)?.parse::<u64>().ok()
+}
+
+fn send_signal_pidfd_or_kill(pid: i32, signal: c_int, expected_start: Option<u64>) -> i32 {
+    unsafe {
+        let pidfd = libc::syscall(libc::SYS_pidfd_open, pid, 0 as libc::c_uint) as c_int;
+        if pidfd >= 0 {
+            let still_matches = match expected_start {
+                Some(expected) => read_proc_starttime(pid as u32) == Some(expected),
+                None => true,
+            };
+            let ret = if still_matches {
+                let r = libc::syscall(
+                    libc::SYS_pidfd_send_signal,
+                    pidfd,
+                    signal,
+                    std::ptr::null::<libc::siginfo_t>(),
+                    0 as libc::c_uint,
+                ) as c_int;
+                if r == 0 {
+                    0
+                } else {
+                    std::io::Error::last_os_error()
+                        .raw_os_error()
+                        .unwrap_or(libc::EINVAL)
+                }
+            } else {
+                libc::ESRCH
+            };
+            libc::close(pidfd);
+            return ret;
+        }
+    }
+
+    if let Some(expected) = expected_start {
+        if read_proc_starttime(pid as u32) != Some(expected) {
+            return libc::ESRCH;
+        }
+    }
+    if unsafe { libc::kill(pid, signal) } == 0 {
+        0
+    } else {
+        std::io::Error::last_os_error()
+            .raw_os_error()
+            .unwrap_or(libc::EINVAL)
+    }
 }
 
 impl magpie_platform::processes::ProcessManager for ProcessManager {
@@ -81,17 +133,21 @@ impl magpie_platform::processes::ProcessManager for ProcessManager {
 
 impl ProcessManager {
     fn send_signal(&self, pids: Vec<u32>, signal: c_int) {
-        let denied = Self::send_signals(&pids, signal);
+        let targets: Vec<(u32, Option<u64>)> = pids
+            .iter()
+            .map(|&pid| (pid, read_proc_starttime(pid)))
+            .collect();
+        let denied = Self::send_signals(&targets, signal);
         if !denied.is_empty() {
             log::warn!("Permission denied sending signal {signal} to {denied:?}, trying elevated");
             self.send_elevated_signals(denied, signal);
         }
     }
 
-    fn send_signals(pids: &[u32], signal: c_int) -> Vec<u32> {
+    fn send_signals(targets: &[(u32, Option<u64>)], signal: c_int) -> Vec<(u32, Option<u64>)> {
         let mut denied = Vec::new();
 
-        for &pid in pids {
+        for &(pid, expected_start) in targets {
             // PID 0 and values above i32::MAX would turn into process group or
             // "every process" targets once passed to kill(2).
             let Some(raw_pid) = i32::try_from(pid).ok().filter(|p| *p > 0) else {
@@ -99,33 +155,37 @@ impl ProcessManager {
                 continue;
             };
 
-            if unsafe { libc::kill(raw_pid, signal) } == 0 {
-                continue;
-            }
-
-            let error = std::io::Error::last_os_error();
-            match error.raw_os_error() {
-                Some(libc::EPERM) => denied.push(pid),
-                Some(libc::ESRCH) => {
-                    log::debug!("Process {pid} exited before signal {signal} was sent");
+            match send_signal_pidfd_or_kill(raw_pid, signal, expected_start) {
+                0 => continue,
+                libc::EPERM => denied.push((pid, expected_start)),
+                libc::ESRCH => {
+                    log::debug!("Process {pid} exited or PID reused before signal {signal}");
                 }
-                _ => log::warn!("Failed to send signal {signal} to {pid}: {error}"),
+                err => log::warn!("Failed to send signal {signal} to {pid}: errno {err}"),
             }
         }
 
         denied
     }
 
-    fn send_elevated_signals(&self, pids: Vec<u32>, signal: c_int) {
+    fn send_elevated_signals(&self, pids: Vec<(u32, Option<u64>)>, signal: c_int) {
         if let Err(error) = self.elevated_signals.send((pids, signal)) {
             log::error!("Failed to queue elevated signal: {error}");
         }
     }
 
-    fn run_elevated_signals(receiver: Receiver<(Vec<u32>, c_int)>) {
-        for (pids, signal) in receiver {
-            let pids = Self::send_signals(&pids, signal);
-            if pids.is_empty() {
+    fn run_elevated_signals(receiver: Receiver<(Vec<(u32, Option<u64>)>, c_int)>) {
+        for (targets, signal) in receiver {
+            let targets = Self::send_signals(&targets, signal);
+            let verified_pids: Vec<u32> = targets
+                .into_iter()
+                .filter(|(pid, expected)| match expected {
+                    Some(exp) => read_proc_starttime(*pid) == Some(*exp),
+                    None => true,
+                })
+                .map(|(pid, _)| pid)
+                .collect();
+            if verified_pids.is_empty() {
                 continue;
             }
 
@@ -133,7 +193,7 @@ impl ProcessManager {
                 .arg(ELEVATION_COMMAND[1])
                 .arg("kill")
                 .arg(format!("-{}", signal))
-                .args(pids.iter().map(|pid| pid.to_string()))
+                .args(verified_pids.iter().map(|pid| pid.to_string()))
                 .status();
 
             match status {

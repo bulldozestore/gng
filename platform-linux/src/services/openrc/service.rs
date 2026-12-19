@@ -37,6 +37,16 @@ pub enum State {
     Crashed = 0x1000,
 }
 
+impl State {
+    pub fn is_started(raw: u32) -> bool {
+        (raw & (Self::Started as u32)) != 0
+    }
+
+    pub fn is_failed(raw: u32) -> bool {
+        (raw & ((Self::Failed as u32) | (Self::Crashed as u32))) != 0
+    }
+}
+
 impl From<State> for u32 {
     fn from(state: State) -> u32 {
         state as u32

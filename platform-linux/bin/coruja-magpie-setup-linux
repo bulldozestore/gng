@@ -1,8 +1,9 @@
 #!/bin/sh
 
-# missioncenter-magpie-setup-linux
+# coruja-magpie-setup-linux
 #
 # Copyright 2026 Mission Center Developers
+# Copyright 2026 bulldozestore (Coruja Task Monitor)
 #
 # This program is free software: you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -19,67 +20,146 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Mission Center additional setup script.
-# ---------------------------------------
+# Coruja Task Monitor additional setup script.
+# ---------------------------------------------
 # Exit status:
 #  - 0 on success
 #  - 3 steps were skipped because of a missing tool
 #  - 1 on failure.
 
-# Resolve tools only from system directories when started through `sudo` or `su`.
-PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-export PATH
+if [ "${CORUJA_TEST_MODE:-0}" != "1" ]; then
+    # Resolve tools only from system directories when started through `sudo` or `su`.
+    PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    export PATH
 
-if [ "$(id -u)" -ne 0 ]; then
-    echo "This script must be run as root." >&2
-    exit 1
+    if [ "$(id -u)" -ne 0 ]; then
+        echo "This script must be run as root." >&2
+        exit 1
+    fi
 fi
 
-powercap_rule="/etc/udev/rules.d/99-powercap.rules"
-nethogs=$(command -v nethogs)
+udev_dir="${CORUJA_UDEV_DIR:-/etc/udev/rules.d}"
+state_dir="${CORUJA_STATE_DIR:-/var/lib/coruja-task-monitor}"
+powercap_rule="$udev_dir/99-coruja-powercap.rules"
+powercap_backup="$state_dir/99-coruja-powercap.rules.bak"
+powercap_had_file="$state_dir/powercap_existed"
+nethogs_caps_backup="$state_dir/nethogs_caps.bak"
+
+nethogs=$(command -v nethogs 2>/dev/null || true)
 
 failed=0
 skipped=0
 
 fail() {
-    echo "$1" >&2
+    echo "ERROR: $1" >&2
     failed=1
 }
 
 skip() {
-    echo "$1" >&2
+    echo "SKIPPED: $1" >&2
     skipped=1
 }
 
+info() {
+    echo "INFO: $1" >&2
+}
+
+reload_udev_powercap() {
+    if ! command -v udevadm >/dev/null 2>&1; then
+        skip "udevadm was not found; udev rules were not reloaded automatically."
+        return 0
+    fi
+    udevadm control --reload-rules && udevadm trigger --subsystem-match=powercap
+}
+
 if [ "$1" != "--revert" ]; then
+    mkdir -p "$udev_dir" "$state_dir" || {
+        fail "Failed to create required directories ($udev_dir, $state_dir)."
+        exit 1
+    }
+
+    # 1. nethogs capabilities:
+    # - cap_net_admin, cap_net_raw: packet capture for per-socket traffic
+    # - cap_dac_read_search, cap_sys_ptrace: reading /proc/<pid>/fd/* across processes to map sockets to PIDs
     if [ -n "$nethogs" ]; then
-        setcap "cap_net_admin,cap_net_raw,cap_dac_read_search,cap_sys_ptrace+pe" "$nethogs" ||
-            fail "Failed to set capabilities on $nethogs."
+        if ! command -v setcap >/dev/null 2>&1 || ! command -v getcap >/dev/null 2>&1; then
+            skip "setcap/getcap not found; cannot configure capabilities on $nethogs."
+        else
+            if [ ! -f "$nethogs_caps_backup" ]; then
+                prev_caps=$(getcap "$nethogs" 2>/dev/null | sed 's/^[^ ]* //' || true)
+                printf '%s\n' "$prev_caps" >"$nethogs_caps_backup" ||
+                    fail "Failed to back up existing capabilities for $nethogs."
+            fi
+
+            if [ "$failed" -eq 0 ]; then
+                setcap "cap_net_admin,cap_net_raw,cap_dac_read_search,cap_sys_ptrace+pe" "$nethogs" ||
+                    fail "Failed to set capabilities on $nethogs."
+            fi
+        fi
     else
         skip "nethogs was not found. Install it and run the setup again to see per-process network usage."
     fi
 
-    if echo 'SUBSYSTEM=="powercap", KERNEL=="intel-rapl*", RUN+="/bin/chmod a+r /sys%p/energy_uj"' >"$powercap_rule"; then
-        { udevadm control --reload-rules && udevadm trigger --subsystem-match=powercap; } ||
-            fail "Failed to apply $powercap_rule."
-    else
-        fail "Failed to write $powercap_rule."
+    # 2. Exclusive Coruja powercap udev rule with backup of any existing rule file
+    if [ -f "$powercap_rule" ] && [ ! -f "$powercap_had_file" ]; then
+        cp -p "$powercap_rule" "$powercap_backup" || fail "Failed to back up existing $powercap_rule."
+        printf '1\n' >"$powercap_had_file" || fail "Failed to record state for $powercap_rule."
+    elif [ ! -f "$powercap_had_file" ]; then
+        printf '0\n' >"$powercap_had_file" || fail "Failed to record state for $powercap_rule."
     fi
 
-    if command -v sensors-detect >/dev/null; then
+    if [ "$failed" -eq 0 ]; then
+        if printf '%s\n' 'SUBSYSTEM=="powercap", KERNEL=="intel-rapl*", RUN+="/bin/chmod a+r /sys%p/energy_uj"' >"$powercap_rule"; then
+            reload_udev_powercap || fail "Failed to reload and trigger udev rules for powercap."
+        else
+            fail "Failed to write $powercap_rule."
+        fi
+    fi
+
+    # 3. sensors-detect (non-reversible automatically)
+    if command -v sensors-detect >/dev/null 2>&1; then
+        info "Running sensors-detect --auto. Note: kernel modules written by sensors-detect are not automatically removed by --revert."
         sensors-detect --auto || fail "sensors-detect failed."
     else
         skip "sensors-detect was not found. Install lm-sensors and run the setup again to detect more fans."
     fi
 else
-    if [ -n "$nethogs" ] && [ -n "$(getcap "$nethogs" 2>/dev/null)" ]; then
-        setcap -r "$nethogs" || fail "Failed to remove capabilities from $nethogs."
+    # Revert nethogs capabilities to previous state
+    if [ -n "$nethogs" ]; then
+        if ! command -v setcap >/dev/null 2>&1 || ! command -v getcap >/dev/null 2>&1; then
+            skip "setcap/getcap not found; cannot revert capabilities on $nethogs."
+        else
+            if [ -f "$nethogs_caps_backup" ]; then
+                prev_caps=$(cat "$nethogs_caps_backup")
+                if [ -n "$prev_caps" ]; then
+                    setcap "$prev_caps" "$nethogs" || fail "Failed to restore previous capabilities ($prev_caps) on $nethogs."
+                else
+                    if [ -n "$(getcap "$nethogs" 2>/dev/null)" ]; then
+                        setcap -r "$nethogs" || fail "Failed to remove capabilities from $nethogs."
+                    fi
+                fi
+                rm -f "$nethogs_caps_backup"
+            elif [ -n "$(getcap "$nethogs" 2>/dev/null)" ]; then
+                setcap -r "$nethogs" || fail "Failed to remove capabilities from $nethogs."
+            fi
+        fi
     fi
 
-    rm -f "$powercap_rule" || fail "Failed to remove $powercap_rule."
+    # Revert exclusive powercap rule (restore backup if it existed, otherwise remove)
+    if [ -f "$powercap_had_file" ] && [ "$(cat "$powercap_had_file")" = "1" ] && [ -f "$powercap_backup" ]; then
+        mv "$powercap_backup" "$powercap_rule" || fail "Failed to restore previous $powercap_rule."
+    else
+        rm -f "$powercap_rule" || fail "Failed to remove $powercap_rule."
+    fi
+    rm -f "$powercap_had_file" "$powercap_backup"
+
+    reload_udev_powercap || fail "Failed to reload and trigger udev rules after reverting."
+
+    info "Note: any kernel module configuration previously added by sensors-detect cannot be reverted automatically."
 fi
 
 if [ "$failed" -ne 0 ]; then
+    echo "Setup finished with errors; partial changes may have occurred." >&2
     exit 1
 fi
 
