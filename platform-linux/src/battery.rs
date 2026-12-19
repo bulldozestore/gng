@@ -473,7 +473,7 @@ async fn update_battery(
                     Ok(data) => {
                         let time_now = SystemTime::now()
                             .duration_since(UNIX_EPOCH)
-                            .expect("Error getting seconds since epoch: Your clock is probably insanely wrong.")
+                            .unwrap_or_default()
                             .as_secs();
 
                         for (time, value, state) in data {

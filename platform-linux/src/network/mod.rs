@@ -60,25 +60,16 @@ impl magpie_platform::network::NetworkCache for NetworkCache {
     where
         Self: Sized,
     {
-        let dbus_connection = match system_bus() {
-            Some(c) => c,
-            None => {
-                log::warn!(
-                    "Failed to connect to system bus, network information will not be available"
-                );
-                return Self::default();
+        let proxy = system_bus().and_then(|dbus_connection| {
+            let rt = async_runtime();
+            match sync!(rt, NetworkManagerProxy::new(dbus_connection)) {
+                Ok(p) => Some(p),
+                Err(e) => {
+                    log::warn!("Failed to connect to NetworkManager, using sysfs fallback: {e}");
+                    None
+                }
             }
-        };
-
-        let rt = async_runtime();
-
-        let proxy = match sync!(rt, NetworkManagerProxy::new(dbus_connection)) {
-            Ok(p) => Some(p),
-            Err(e) => {
-                log::warn!("Failed to connect to NetworkManager, network information will not be available: {e}");
-                return Self::default();
-            }
-        };
+        });
 
         Self {
             proxy,
@@ -91,20 +82,8 @@ impl magpie_platform::network::NetworkCache for NetworkCache {
     }
 
     fn refresh(&mut self) {
-        let proxy = match &self.proxy {
-            Some(p) => p,
-            None => return,
-        };
-
-        let system_bus = match system_bus() {
-            Some(c) => c,
-            None => {
-                log::warn!(
-                    "Failed to connect to system bus, network information will not be available"
-                );
-                return;
-            }
-        };
+        let proxy = self.proxy.as_ref();
+        let system_bus = system_bus();
 
         self.connections.clear();
         let mut prev_nets = std::mem::take(&mut self.connection_wrappers);

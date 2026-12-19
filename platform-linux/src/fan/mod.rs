@@ -58,7 +58,7 @@ pub struct FanCache {
 
 fn new_fan(path: &Path) -> Result<(Fan, FanPath), Box<dyn std::error::Error>> {
     // read the first glob result for hwmon location
-    let parent_dir: Box<Path> = path.parent().unwrap().into();
+    let parent_dir: Box<Path> = path.parent().ok_or("Missing parent directory")?.into();
 
     let hwmon_name = read_to_string(parent_dir.join("name"))?.trim().to_string();
     let config_path = config_dir::build_path(&format!("fans/{hwmon_name}"));
@@ -68,14 +68,29 @@ fn new_fan(path: &Path) -> Result<(Fan, FanPath), Box<dyn std::error::Error>> {
         config_path,
     };
 
-    let hwmon_idx = fanpath.base_path.file_name().unwrap().to_str().unwrap()[5..].parse::<u32>()?;
+    let hwmon_dir_name = fanpath
+        .base_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("Invalid hwmon directory name")?;
+    let hwmon_idx = hwmon_dir_name
+        .strip_prefix("hwmon")
+        .ok_or("Directory name does not start with 'hwmon'")?
+        .parse::<u32>()?;
 
     // read the second glob result for fan index
-    let findex = path.file_name().unwrap().to_str().unwrap();
-    let findex = findex[3..(findex.len() - "_input".len())].parse::<u32>()?;
+    let fan_file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("Invalid fan file name")?;
+    let findex = fan_file_name
+        .strip_prefix("fan")
+        .and_then(|s| s.strip_suffix("_input"))
+        .ok_or("Fan file name does not match fan<N>_input")?
+        .parse::<u32>()?;
 
     // if rpm don't exist skip directory
-    let _ = fanpath
+    let initial_rpm = fanpath
         .read_to_string(&format!("fan{}_input", findex))?
         .trim()
         .parse::<u32>()?;
@@ -104,7 +119,7 @@ fn new_fan(path: &Path) -> Result<(Fan, FanPath), Box<dyn std::error::Error>> {
         fan_label,
         temp_name: temp_label,
         temp_amount: None,
-        rpm: 0,
+        rpm: Some(initial_rpm),
         pwm_percent: None,
 
         max_rpm: max_speed,
@@ -121,16 +136,16 @@ fn update_fan((fan, fanpath): (&mut Fan, &FanPath)) {
     fan.rpm = match fanpath.read_to_string(&format!("fan{}_input", fan.fan_index)) {
         Err(_) => None,
         Ok(it) => it.trim().parse::<u32>().ok(),
-    }
-    .unwrap_or_default();
+    };
 
     fan.temp_amount = match fanpath.read_to_string(&format!("temp{}_input", fan.fan_index)) {
         Err(_) => None,
         Ok(v) => v
             .trim()
             .parse::<i64>()
-            .map(|v| (v + crate::util::MK_TO_0_C) as u32)
-            .ok(),
+            .ok()
+            .filter(|&mc| (-50_000..=200_000).contains(&mc))
+            .and_then(|mc| u32::try_from(mc + crate::util::MK_TO_0_C).ok()),
     };
 }
 
@@ -197,5 +212,11 @@ mod tests {
     fn test_disks_cache() {
         let mut cache = super::FanCache::new();
         cache.refresh();
+    }
+
+    #[test]
+    fn invalid_override_dir_does_not_panic() {
+        let res = super::new_fan(std::path::Path::new("/tmp/custom_dir/fan1_input"));
+        assert!(res.is_err());
     }
 }

@@ -1,4 +1,4 @@
-pkgdatadir = join_paths(get_option('prefix'), get_option('datadir'), 'missioncenter')
+pkgdatadir = join_paths(get_option('prefix'), get_option('datadir'), 'coruja-task-monitor')
 
 gen_hwdb = find_program('generate_hwdb.py', required: true)
 hwdb = custom_target('hwdb',

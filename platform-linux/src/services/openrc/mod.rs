@@ -136,6 +136,7 @@ impl OpenRC {
             let services_names = unsafe { (self.fn_rc_services_in_runlevel)(rl_rc_string.value) };
             if services_names.is_null() {
                 log::warn!("Empty service list returned for runlevel '{}'.", rl_name);
+                current_rl = rl_rc_string.entries.tqe_next;
                 continue;
             }
 
@@ -195,7 +196,8 @@ impl OpenRC {
                     hasher.write(service_name.as_bytes());
                     hasher.finish()
                 };
-                let state: State = unsafe { std::mem::transmute(state & 0xFF) };
+                let running = State::is_started(state);
+                let failed = State::is_failed(state);
                 result.insert(
                     service_id,
                     Service {
@@ -207,8 +209,8 @@ impl OpenRC {
                             Some(description)
                         },
                         enabled: !rl_name.is_empty(),
-                        running: state == State::Started,
-                        failed: state == State::Failed,
+                        running,
+                        failed,
                         pid: if pid == 0 { None } else { Some(pid) },
                         user: Some("root".to_owned()),
                         group: Some("root".to_owned()),
@@ -284,7 +286,8 @@ impl OpenRC {
                     hasher.write(service_name.as_bytes());
                     hasher.finish()
                 };
-                let state: State = unsafe { std::mem::transmute(state & 0xFF) };
+                let running = State::is_started(state);
+                let failed = State::is_failed(state);
                 result.entry(service_id).or_insert_with(|| Service {
                     id: service_id,
                     name: service_name.to_string(),
@@ -294,8 +297,8 @@ impl OpenRC {
                         Some(description.to_string())
                     },
                     enabled: false,
-                    running: state == State::Started,
-                    failed: state == State::Failed,
+                    running,
+                    failed,
                     pid: if pid == 0 { None } else { Some(pid) },
                     user: Some("root".to_owned()),
                     group: Some("root".to_owned()),
@@ -313,5 +316,40 @@ impl OpenRC {
         }
 
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::State;
+
+    #[test]
+    fn openrc_state_flags_handle_combined_and_unknown_safely() {
+        assert!(State::is_started(State::Started as u32));
+        assert!(!State::is_failed(State::Started as u32));
+
+        assert!(!State::is_started(State::Stopped as u32));
+        assert!(!State::is_failed(State::Stopped as u32));
+
+        // Combined flags: Started + Hotplugged (0x0102)
+        assert!(State::is_started(
+            (State::Started as u32) | (State::Hotplugged as u32)
+        ));
+        assert!(!State::is_failed(
+            (State::Started as u32) | (State::Hotplugged as u32)
+        ));
+
+        // Upper flags: Failed (0x0200), Crashed (0x1000)
+        assert!(State::is_failed(State::Failed as u32));
+        assert!(State::is_failed(State::Crashed as u32));
+        assert!(State::is_failed(
+            (State::Stopped as u32) | (State::Failed as u32)
+        ));
+
+        // Unknown / zero values must not panic or trigger UB
+        assert!(!State::is_started(0));
+        assert!(!State::is_failed(0));
+        assert!(!State::is_started(0xFFFF_0000));
+        assert!(!State::is_failed(0xFFFF_0000));
     }
 }

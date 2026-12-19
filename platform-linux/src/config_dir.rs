@@ -14,7 +14,7 @@ fn base_path() -> &'static Option<String> {
         };
         if is_flatpak {
             if let Ok(home) = env::var("HOME") {
-                Some(home + "/.var/app/io.missioncenter.MissionCenter/config")
+                Some(home + "/.var/app/io.github.bulldozestore.CorujaTaskMonitor/config")
             } else {
                 None
             }
@@ -22,9 +22,9 @@ fn base_path() -> &'static Option<String> {
             if let Ok(value) = env::var("MC_MAGPIE_CONFIG_DIR") {
                 Some(value)
             } else if let Ok(xdg_config_dir) = env::var("XDG_CONFIG_HOME") {
-                Some(xdg_config_dir + "/missioncenter")
+                Some(xdg_config_dir + "/coruja-task-monitor")
             } else if let Ok(home) = env::var("HOME") {
-                Some(home + "/.config/missioncenter")
+                Some(home + "/.config/coruja-task-monitor")
             } else {
                 None
             }

@@ -1,0 +1,342 @@
+#!/bin/sh
+
+# coruja-magpie-setup-linux
+#
+# Copyright 2026 Mission Center Developers
+# Copyright 2026 bulldozestore (Coruja Task Monitor)
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Coruja Task Monitor additional setup script.
+# ---------------------------------------------
+# Exit status:
+#  - 0 on success
+#  - 3 steps were skipped because of a missing optional tool
+#  - 1 on failure (backups/state are preserved for safe recovery).
+
+if [ "${CORUJA_TEST_MODE:-0}" != "1" ]; then
+    # Resolve tools only from system directories when started through `sudo` or `su`.
+    PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    export PATH
+
+    if [ "$(id -u)" -ne 0 ]; then
+        echo "This script must be run as root." >&2
+        exit 1
+    fi
+fi
+
+udev_dir="${CORUJA_UDEV_DIR:-/etc/udev/rules.d}"
+state_dir="${CORUJA_STATE_DIR:-/var/lib/coruja-task-monitor}"
+powercap_rule="$udev_dir/99-coruja-powercap.rules"
+powercap_backup="$state_dir/99-coruja-powercap.rules.bak"
+powercap_had_file="$state_dir/powercap_existed"
+nethogs_caps_backup="$state_dir/nethogs_caps.bak"
+nethogs_bin_record="$state_dir/nethogs_bin.bak"
+coruja_rule_line='SUBSYSTEM=="powercap", KERNEL=="intel-rapl*", RUN+="/bin/chmod a+r /sys%p/energy_uj"'
+
+nethogs=$(command -v nethogs 2>/dev/null || true)
+
+failed=0
+skipped=0
+
+fail() {
+    echo "ERROR: $1" >&2
+    failed=1
+}
+
+skip() {
+    echo "SKIPPED: $1" >&2
+    skipped=1
+}
+
+info() {
+    echo "INFO: $1" >&2
+}
+
+validate_safe_dir() {
+    dir="$1"
+    require_private="$2"
+    if [ -L "$dir" ]; then
+        echo "ERROR: Refusing to use symlinked directory: $dir" >&2
+        return 1
+    fi
+    if [ ! -d "$dir" ]; then
+        return 0
+    fi
+    expected_uid=$(id -u)
+    dir_uid=$(stat -c '%u' "$dir" 2>/dev/null || echo "")
+    if [ "$dir_uid" != "$expected_uid" ]; then
+        echo "ERROR: Directory $dir is not owned by uid $expected_uid (found uid $dir_uid)." >&2
+        return 1
+    fi
+    dir_mode=$(stat -c '%a' "$dir" 2>/dev/null || echo "")
+    if [ "$require_private" = "1" ]; then
+        case "$dir_mode" in
+            700) ;;
+            *)
+                chmod 700 "$dir" 2>/dev/null || {
+                    echo "ERROR: Failed to enforce 0700 permissions on $dir (current: $dir_mode)." >&2
+                    return 1
+                }
+                ;;
+        esac
+    fi
+    return 0
+}
+
+ensure_state_dir() {
+    if [ -L "$state_dir" ]; then
+        fail "Refusing to use symlinked state directory: $state_dir"
+        return 1
+    fi
+    if [ ! -d "$state_dir" ]; then
+        if ! mkdir -p "$state_dir" || ! chmod 700 "$state_dir"; then
+            fail "Failed to create private state directory: $state_dir"
+            return 1
+        fi
+    fi
+    validate_safe_dir "$state_dir" 1 || {
+        failed=1
+        return 1
+    }
+    return 0
+}
+
+validate_regular_file() {
+    f="$1"
+    [ -f "$f" ] && [ ! -L "$f" ]
+}
+
+reload_udev_powercap() {
+    if ! command -v udevadm >/dev/null 2>&1; then
+        skip "udevadm was not found; udev rules were not reloaded automatically."
+        return 0
+    fi
+    udevadm control --reload-rules && udevadm trigger --subsystem-match=powercap
+}
+
+if [ "$1" != "--revert" ]; then
+    ensure_state_dir || exit 1
+    if [ -L "$udev_dir" ]; then
+        fail "Refusing to use symlinked udev directory: $udev_dir"
+        exit 1
+    fi
+    if [ ! -d "$udev_dir" ]; then
+        mkdir -p "$udev_dir" || {
+            fail "Failed to create udev directory ($udev_dir)."
+            exit 1
+        }
+    fi
+
+    # 1. nethogs minimal capabilities:
+    # Only cap_net_admin and cap_net_raw are granted (minimum required by libpcap/AF_PACKET
+    # socket capture). CAP_DAC_READ_SEARCH and CAP_SYS_PTRACE are intentionally omitted to
+    # avoid exposing cross-process /proc/<pid>/fd read access.
+    if [ -n "$nethogs" ]; then
+        nethogs_resolved=$(readlink -f "$nethogs" 2>/dev/null || printf '%s\n' "$nethogs")
+        if ! command -v setcap >/dev/null 2>&1 || ! command -v getcap >/dev/null 2>&1; then
+            skip "setcap/getcap not found; cannot configure capabilities on $nethogs_resolved."
+        else
+            cap_step_ok=1
+            if [ ! -f "$nethogs_caps_backup" ]; then
+                if ! prev_caps_raw=$(getcap "$nethogs_resolved" 2>/dev/null); then
+                    fail "Failed to read existing capabilities for $nethogs_resolved."
+                    cap_step_ok=0
+                else
+                    prev_caps=$(printf '%s\n' "$prev_caps_raw" | sed 's/^[^ ]* //')
+                    if ! printf '%s\n' "$prev_caps" >"$nethogs_caps_backup.tmp" ||
+                       ! printf '%s\n' "$nethogs_resolved" >"$nethogs_bin_record.tmp" ||
+                       ! mv "$nethogs_caps_backup.tmp" "$nethogs_caps_backup" ||
+                       ! mv "$nethogs_bin_record.tmp" "$nethogs_bin_record"; then
+                        rm -f "$nethogs_caps_backup.tmp" "$nethogs_bin_record.tmp"
+                        fail "Failed to back up existing capabilities for $nethogs_resolved."
+                        cap_step_ok=0
+                    fi
+                fi
+            elif [ ! -f "$nethogs_bin_record" ]; then
+                printf '%s\n' "$nethogs_resolved" >"$nethogs_bin_record" || {
+                    fail "Failed to record binary path for $nethogs_resolved."
+                    cap_step_ok=0
+                }
+            fi
+
+            if [ "$cap_step_ok" -eq 1 ]; then
+                setcap "cap_net_admin,cap_net_raw+pe" "$nethogs_resolved" ||
+                    fail "Failed to set capabilities on $nethogs_resolved."
+            fi
+        fi
+    else
+        skip "nethogs was not found. Install it and run the setup again to see per-process network usage."
+    fi
+
+    # 2. Exclusive Coruja powercap udev rule with verified backup of any existing rule file
+    udev_backup_ok=1
+    if [ -L "$powercap_rule" ]; then
+        fail "Refusing to overwrite symlinked udev rule: $powercap_rule"
+        udev_backup_ok=0
+    elif [ -f "$powercap_rule" ]; then
+        if [ ! -f "$powercap_had_file" ]; then
+            if cp -p "$powercap_rule" "$powercap_backup.tmp" &&
+               validate_regular_file "$powercap_backup.tmp" &&
+               cmp -s "$powercap_rule" "$powercap_backup.tmp" &&
+               mv "$powercap_backup.tmp" "$powercap_backup"; then
+                if ! printf '1\n' >"$powercap_had_file.tmp" || ! mv "$powercap_had_file.tmp" "$powercap_had_file"; then
+                    rm -f "$powercap_had_file.tmp"
+                    fail "Failed to record verified backup state for $powercap_rule."
+                    udev_backup_ok=0
+                fi
+            else
+                rm -f "$powercap_backup.tmp"
+                fail "Failed to back up existing $powercap_rule; original rule was not modified."
+                udev_backup_ok=0
+            fi
+        elif [ "$(cat "$powercap_had_file" 2>/dev/null)" = "1" ] && ! validate_regular_file "$powercap_backup"; then
+            fail "Existing state expects backup $powercap_backup, but it is missing; refusing to overwrite $powercap_rule."
+            udev_backup_ok=0
+        fi
+    elif [ ! -f "$powercap_had_file" ]; then
+        if ! printf '0\n' >"$powercap_had_file.tmp" || ! mv "$powercap_had_file.tmp" "$powercap_had_file"; then
+            rm -f "$powercap_had_file.tmp"
+            fail "Failed to record state for $powercap_rule."
+            udev_backup_ok=0
+        fi
+    fi
+
+    if [ "$udev_backup_ok" -eq 1 ]; then
+        if printf '%s\n' "$coruja_rule_line" >"$powercap_rule.tmp" && mv "$powercap_rule.tmp" "$powercap_rule"; then
+            reload_udev_powercap || fail "Failed to reload and trigger udev rules for powercap."
+        else
+            rm -f "$powercap_rule.tmp"
+            fail "Failed to write $powercap_rule."
+        fi
+    fi
+
+    # 3. sensors-detect (non-reversible automatically)
+    if command -v sensors-detect >/dev/null 2>&1; then
+        info "Running sensors-detect --auto. Note: kernel modules written by sensors-detect are not automatically removed by --revert."
+        sensors-detect --auto || fail "sensors-detect failed."
+    else
+        skip "sensors-detect was not found. Install lm-sensors and run the setup again to detect more fans."
+    fi
+else
+    if [ -d "$state_dir" ]; then
+        validate_safe_dir "$state_dir" 1 || exit 1
+    fi
+
+    # 1. Revert nethogs capabilities using the persisted binary identity when available
+    target_nethogs="$nethogs"
+    if [ -f "$nethogs_bin_record" ]; then
+        if ! validate_regular_file "$nethogs_bin_record"; then
+            fail "Refusing to read symlinked binary record: $nethogs_bin_record"
+            target_nethogs=""
+        else
+            recorded_nethogs=$(cat "$nethogs_bin_record" 2>/dev/null || true)
+            if [ -n "$recorded_nethogs" ]; then
+                target_nethogs="$recorded_nethogs"
+            fi
+        fi
+    fi
+
+    if [ -n "$target_nethogs" ] && [ -e "$target_nethogs" ]; then
+        if ! command -v setcap >/dev/null 2>&1 || ! command -v getcap >/dev/null 2>&1; then
+            skip "setcap/getcap not found; cannot revert capabilities on $target_nethogs (backups preserved in $state_dir)."
+        else
+            if [ -f "$nethogs_caps_backup" ]; then
+                if ! validate_regular_file "$nethogs_caps_backup"; then
+                    fail "Refusing to read symlinked capabilities backup: $nethogs_caps_backup"
+                else
+                    prev_caps=$(cat "$nethogs_caps_backup")
+                    if [ -n "$prev_caps" ]; then
+                        if setcap "$prev_caps" "$target_nethogs"; then
+                            rm -f "$nethogs_caps_backup" "$nethogs_bin_record"
+                        else
+                            fail "Failed to restore previous capabilities ($prev_caps) on $target_nethogs. Backup preserved at $nethogs_caps_backup."
+                        fi
+                    else
+                        if [ -n "$(getcap "$target_nethogs" 2>/dev/null)" ]; then
+                            if setcap -r "$target_nethogs"; then
+                                rm -f "$nethogs_caps_backup" "$nethogs_bin_record"
+                            else
+                                fail "Failed to remove capabilities from $target_nethogs. Backup preserved at $nethogs_caps_backup."
+                            fi
+                        else
+                            rm -f "$nethogs_caps_backup" "$nethogs_bin_record"
+                        fi
+                    fi
+                fi
+            elif [ -n "$(getcap "$target_nethogs" 2>/dev/null)" ]; then
+                # No backup exists; only strip if binary actually had caps set
+                if setcap -r "$target_nethogs"; then
+                    rm -f "$nethogs_bin_record"
+                else
+                    fail "Failed to remove capabilities from $target_nethogs."
+                fi
+            else
+                rm -f "$nethogs_bin_record"
+            fi
+        fi
+    elif [ -f "$nethogs_caps_backup" ]; then
+        fail "Recorded nethogs binary ($target_nethogs) no longer exists; backup preserved at $nethogs_caps_backup."
+    fi
+
+    # 2. Revert exclusive powercap rule (never delete backup or original rule on incomplete state)
+    if [ -f "$powercap_had_file" ]; then
+        if ! validate_regular_file "$powercap_had_file"; then
+            fail "Refusing to read symlinked state file: $powercap_had_file"
+        else
+            had_val=$(cat "$powercap_had_file" 2>/dev/null || true)
+            if [ "$had_val" = "1" ]; then
+                if validate_regular_file "$powercap_backup"; then
+                    if mv "$powercap_backup" "$powercap_rule"; then
+                        rm -f "$powercap_had_file"
+                    else
+                        fail "Failed to restore previous $powercap_rule; backup preserved at $powercap_backup."
+                    fi
+                else
+                    fail "State indicates a pre-existing $powercap_rule, but backup $powercap_backup is missing or invalid; refusing to delete $powercap_rule."
+                fi
+            elif [ "$had_val" = "0" ]; then
+                if [ ! -e "$powercap_rule" ] || rm -f "$powercap_rule"; then
+                    rm -f "$powercap_had_file"
+                else
+                    fail "Failed to remove $powercap_rule; state file preserved at $powercap_had_file."
+                fi
+            else
+                fail "Corrupted state in $powercap_had_file; refusing to delete $powercap_rule."
+            fi
+        fi
+    elif validate_regular_file "$powercap_backup"; then
+        fail "Found orphaned backup $powercap_backup without state file; refusing to delete $powercap_rule. Restore manually if needed."
+    elif [ -f "$powercap_rule" ] && [ ! -L "$powercap_rule" ]; then
+        # Safe idempotent cleanup only if it matches the exact Coruja-managed rule
+        if [ "$(cat "$powercap_rule" 2>/dev/null)" = "$coruja_rule_line" ]; then
+            rm -f "$powercap_rule" || fail "Failed to remove $powercap_rule."
+        fi
+    fi
+
+    reload_udev_powercap || fail "Failed to reload and trigger udev rules after reverting."
+
+    info "Note: any kernel module configuration previously added by sensors-detect cannot be reverted automatically."
+fi
+
+if [ "$failed" -ne 0 ]; then
+    echo "Setup finished with errors; partial changes or preserved recovery backups may remain in $state_dir." >&2
+    exit 1
+fi
+
+if [ "$skipped" -ne 0 ]; then
+    exit 3
+fi

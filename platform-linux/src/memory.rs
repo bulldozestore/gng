@@ -253,51 +253,58 @@ pub fn read_memory_device_info(devices: &mut Vec<MemoryDevice>) -> u64 {
         }
     };
 
-    let mut cmd_output_str = cmd_output.as_str();
-    let mut cmd_output_str_index = 0; // Index for what character we are at in the string
-    let mut module_index = 0; // Index for what RAM module we are working with
-    let mut speed_fallback = 0; // If CONFIGURED_SPEED_MTS is not available, use SPEED_MTS
-    let mut max_devices: u64 = 0;
+    parse_memory_device_info(&cmd_output, devices)
+}
 
-    while cmd_output_str_index < cmd_output_str.len() {
-        let to_parse = cmd_output_str.trim();
+fn parse_memory_device_info(cmd_output: &str, devices: &mut Vec<MemoryDevice>) -> u64 {
+    let mut cmd_output_str = cmd_output.trim();
+    let mut module_index = 0; // Index for what RAM module we are working with
+    let mut max_devices: u64 = cmd_output
+        .lines()
+        .find_map(|line| {
+            let (k, v) = line.trim().split_once('=')?;
+            if k.trim() == "MEMORY_ARRAY_NUM_DEVICES" {
+                v.trim().parse::<u64>().ok()
+            } else {
+                None
+            }
+        })
+        .unwrap_or(0);
+
+    while !cmd_output_str.is_empty() {
         let mem_dev_string = format!("MEMORY_DEVICE_{}_", module_index);
         let mem_dev_str = mem_dev_string.as_str();
-        cmd_output_str_index = match to_parse.find(mem_dev_str) {
-            None => {
-                // prolly overkill
-                for line in to_parse[cmd_output_str_index.saturating_sub(mem_dev_string.len())..]
-                    .trim()
-                    .lines()
-                {
-                    let mut split = line.trim().split("=");
-                    let key = split.next().map_or("", |s| s).trim();
-                    let value = split.next().map_or("", |s| s).trim();
+        let Some(found_idx) = cmd_output_str.find(mem_dev_str) else {
+            for line in cmd_output_str.lines() {
+                let mut split = line.trim().split('=');
+                let key = split.next().map_or("", |s| s).trim();
+                let value = split.next().map_or("", |s| s).trim();
 
-                    match key {
-                        "MEMORY_ARRAY_NUM_DEVICES" => {
-                            max_devices = value.parse::<u64>().unwrap_or(0)
-                        }
-                        other => log::debug!("{}", other),
+                match key {
+                    "MEMORY_ARRAY_NUM_DEVICES" => {
+                        max_devices = value.parse::<u64>().unwrap_or(0);
                     }
+                    other => log::debug!("{}", other),
                 }
-                break;
             }
-            Some(cmd_output_str_index) => cmd_output_str_index,
+            break;
         };
-        cmd_output_str_index += mem_dev_str.len();
+
+        let after_prefix = found_idx + mem_dev_str.len();
+        cmd_output_str = cmd_output_str.get(after_prefix..).unwrap_or("").trim();
         module_index += 1;
-        if cmd_output_str_index < cmd_output_str.len() {
-            cmd_output_str = cmd_output_str[cmd_output_str_index..].trim();
-        }
 
         let mut mem_dev = Some(MemoryDevice::default());
+        let mut speed_fallback = 0; // Reset per module: if CONFIGURED_SPEED_MTS is not available, use SPEED_MTS
 
-        for line in to_parse[cmd_output_str_index..].trim().lines() {
-            let mut split = line.trim().split("=");
+        for line in cmd_output_str.lines() {
+            let mut split = line.trim().split('=');
             let mut key = split.next().map_or("", |s| s).trim();
             let value = split.next().map_or("", |s| s).trim();
 
+            if key.starts_with("MEMORY_DEVICE_") && !key.starts_with(mem_dev_str) {
+                break;
+            }
             key = key.strip_prefix(mem_dev_str).unwrap_or(key);
 
             let md = match mem_dev.as_mut() {
@@ -367,5 +374,37 @@ impl magpie_platform::memory::MemoryCache for MemoryCache {
 
     fn devices(&self) -> &[MemoryDevice] {
         &self.devices
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_multiple_dimms_with_independent_speeds() {
+        let input = "\n  MEMORY_ARRAY_NUM_DEVICES=4\n\
+            MEMORY_DEVICE_0_PRESENT=1\n\
+            MEMORY_DEVICE_0_SIZE=17179869184\n\
+            MEMORY_DEVICE_0_SPEED_MTS=3200\n\
+            MEMORY_DEVICE_0_TYPE=DDR4\n\
+            MEMORY_DEVICE_1_PRESENT=1\n\
+            MEMORY_DEVICE_1_SIZE=8589934592\n\
+            MEMORY_DEVICE_1_TYPE=DDR4\n\
+            MEMORY_DEVICE_2_PRESENT=0\n\
+            MEMORY_DEVICE_3_PRESENT=1\n\
+            MEMORY_DEVICE_3_SIZE=8589934592\n\
+            MEMORY_DEVICE_3_SPEED_MTS=2666\n\
+            MEMORY_DEVICE_3_CONFIGURED_SPEED_MTS=2400\n";
+
+        let mut devices = Vec::new();
+        let max = parse_memory_device_info(input, &mut devices);
+        assert_eq!(max, 4);
+        assert_eq!(devices.len(), 3);
+        assert_eq!(devices[0].speed, 3200);
+        // Module 1 had no speed -> must NOT inherit module 0's 3200
+        assert_eq!(devices[1].speed, 0);
+        // Module 3 prefers CONFIGURED_SPEED_MTS over SPEED_MTS
+        assert_eq!(devices[2].speed, 2400);
     }
 }

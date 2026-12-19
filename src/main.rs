@@ -320,8 +320,8 @@ fn serve(socket: nng::nng_socket, stop_requested: Arc<AtomicBool>) -> magpie_pla
                 continue;
             }
             nng::NNG_ECLOSED => {
-                log::error!("Failed to read message: The socket is not open");
-                continue;
+                log::error!("Failed to read message: The socket is not open, stopping server");
+                break;
             }
             nng::NNG_EINVAL => {
                 log::error!("Failed to read message: An invalid set of flags was specified");
@@ -376,10 +376,24 @@ fn main() -> magpie_platform::Result<()> {
 
         #[arg(long)]
         test: bool,
+
+        #[arg(long)]
+        signal: Option<i32>,
+
+        #[arg(long = "target", value_name = "PID:STARTTIME")]
+        targets: Vec<String>,
     }
 
     let mut args = Args::parse();
     if args.test {
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(sig) = args.signal {
+        if let Err(e) = magpie_platform_os::send_verified_signals_cli(sig, &args.targets) {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
         return Ok(());
     }
 

@@ -238,16 +238,41 @@ impl magpie_platform::apps::AppCache for AppCache {
                     }
                 }
             } else {
-                let svgpath = lookup(&icon)
-                    .force_svg()
+                let active_theme = default_theme_gtk().unwrap_or_else(|| "hicolor".to_string());
+                let icon_path = lookup(&icon)
                     .with_cache()
                     .with_size(64)
-                    .with_theme(&default_theme_gtk().unwrap_or("hicolor".to_string()))
-                    .find();
+                    .with_theme(&active_theme)
+                    .find()
+                    .or_else(|| {
+                        if active_theme != "hicolor" {
+                            lookup(&icon)
+                                .with_cache()
+                                .with_size(64)
+                                .with_theme("hicolor")
+                                .find()
+                        } else {
+                            None
+                        }
+                    })
+                    .or_else(|| {
+                        ["/usr/share/pixmaps", "/run/host/share/pixmaps"]
+                            .into_iter()
+                            .flat_map(|dir| {
+                                [
+                                    format!("{dir}/{icon}"),
+                                    format!("{dir}/{icon}.svg"),
+                                    format!("{dir}/{icon}.png"),
+                                    format!("{dir}/{icon}.xpm"),
+                                ]
+                            })
+                            .map(PathBuf::from)
+                            .find(|p| p.is_file())
+                    });
 
-                let svgfile = svgpath.as_ref().and_then(|path| std::fs::read(path).ok());
-                if let Some(bytes) = svgfile {
-                    log::debug!("Using {:?} for {} ", svgpath, appid);
+                let icon_bytes = icon_path.as_ref().and_then(|path| std::fs::read(path).ok());
+                if let Some(bytes) = icon_bytes {
+                    log::debug!("Using {:?} for {} ", icon_path, appid);
 
                     Icon {
                         icon: Some(IconKind::Data(bytes)),
