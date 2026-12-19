@@ -221,6 +221,7 @@ impl magpie_platform::gpus::GpuCache for GpuCache {
                 unsafe {
                     nvtop::init_extract_gpuinfo_intel();
                     nvtop::init_extract_gpuinfo_amdgpu();
+                    nvtop::init_extract_gpuinfo_radeon();
                     nvtop::init_extract_gpuinfo_nvidia();
                     nvtop::init_extract_gpuinfo_v3d();
                     nvtop::init_extract_gpuinfo_msm();
@@ -233,13 +234,13 @@ impl magpie_platform::gpus::GpuCache for GpuCache {
                     prev: std::ptr::null_mut(),
                 }));
                 {
-                    let mut gl = gpu_list.write().unwrap();
+                    let mut gl = gpu_list.write().unwrap_or_else(|e| e.into_inner());
                     gl.next = gl.deref_mut();
                     gl.prev = gl.deref_mut();
                 }
 
                 let gpu_count = {
-                    let mut gpu_list = gpu_list.write().unwrap();
+                    let mut gpu_list = gpu_list.write().unwrap_or_else(|e| e.into_inner());
                     let gpu_list = gpu_list.deref_mut();
 
                     let mut gpu_count: u32 = 0;
@@ -266,7 +267,7 @@ impl magpie_platform::gpus::GpuCache for GpuCache {
         let mut buffer = String::with_capacity(1024);
 
         let devices = {
-            let mut gpu_list = gpu_list.write().unwrap();
+            let mut gpu_list = gpu_list.write().unwrap_or_else(|e| e.into_inner());
             let gpu_list = gpu_list.deref_mut();
 
             let devices = resolve_devices(gpu_list);
@@ -369,7 +370,7 @@ impl magpie_platform::gpus::GpuCache for GpuCache {
     }
 
     fn refresh(&mut self) {
-        let mut gpu_list = self.gpu_list.write().unwrap();
+        let mut gpu_list = self.gpu_list.write().unwrap_or_else(|e| e.into_inner());
         let gpu_list = gpu_list.deref_mut();
 
         let result = unsafe { nvtop::gpuinfo_refresh_dynamic_info(gpu_list) };
@@ -496,36 +497,18 @@ impl magpie_platform::gpus::GpuCache for GpuCache {
                 sysfs_device.and_then(|device| util::shared_mem_total(device, &mut buffer));
             gpu.used_shared_memory =
                 sysfs_device.and_then(|device| util::shared_mem_used(device, &mut buffer));
-            gpu.encoder_percent = {
-                // FIXME: Concession, if the value is 0, we assume it might be valid even if the
-                //        validity check fails.
-                //        This is needed because these values are not set to valid until the first
-                //        time the encoding function of the GPU is used
-
-                let valid =
-                    gpu_info_valid!(dev.dynamic_info, GpuInfoDynamicInfoValid::EncoderRateValid);
-
-                if valid || dev.dynamic_info.encoder_rate == 0 {
+            gpu.encoder_percent =
+                if gpu_info_valid!(dev.dynamic_info, GpuInfoDynamicInfoValid::EncoderRateValid) {
                     Some(dev.dynamic_info.encoder_rate as f32)
                 } else {
                     None
-                }
-            };
-            gpu.decoder_percent = {
-                // FIXME: Concession, if the value is 0, we assume it might be valid even if the
-                //        validity check fails.
-                //        This is needed because these values are not set to valid until the first
-                //        time the decoding function of the GPU is used
-
-                let valid =
-                    gpu_info_valid!(dev.dynamic_info, GpuInfoDynamicInfoValid::DecoderRateValid);
-
-                if valid || dev.dynamic_info.decoder_rate == 0 {
+                };
+            gpu.decoder_percent =
+                if gpu_info_valid!(dev.dynamic_info, GpuInfoDynamicInfoValid::DecoderRateValid) {
                     Some(dev.dynamic_info.decoder_rate as f32)
                 } else {
                     None
-                }
-            };
+                };
             gpu.pcie_gen =
                 if gpu_info_valid!(dev.dynamic_info, GpuInfoDynamicInfoValid::PcieLinkGenValid) {
                     Some(dev.dynamic_info.pcie_link_gen)
@@ -561,52 +544,54 @@ impl magpie_platform::gpus::GpuCache for GpuCache {
             }
 
             gpu.processes.clear();
-            for i in 0..dev.processes_count as usize {
-                let nvtop_proc = unsafe { &*dev.processes.add(i) };
+            if !dev.processes.is_null() {
+                for i in 0..dev.processes_count as usize {
+                    let nvtop_proc = unsafe { &*dev.processes.add(i) };
 
-                let process = Process {
-                    kind: match nvtop_proc.r#type {
-                        GpuProcessType::GRAPHICAL => Some(ProcessKind::Graphical as i32),
-                        GpuProcessType::COMPUTE => Some(ProcessKind::Compute as i32),
-                        GpuProcessType::GRAPHICAL_COMPUTE => {
-                            Some(ProcessKind::GraphicalCompute as i32)
-                        }
-                        _ => None,
-                    },
-                    memory_usage_bytes: if gpu_info_valid!(
-                        nvtop_proc,
-                        GpuInfoProcessInfoValid::GpuMemoryUsageValid
-                    ) {
-                        Some(nvtop_proc.gpu_memory_usage)
-                    } else {
-                        None
-                    },
-                    gpu_usage_percent: if gpu_info_valid!(
-                        nvtop_proc,
-                        GpuInfoProcessInfoValid::GpuUsageValid
-                    ) {
-                        Some(nvtop_proc.gpu_usage as f32)
-                    } else {
-                        None
-                    },
-                    encode_usage_percent: if gpu_info_valid!(
-                        nvtop_proc,
-                        GpuInfoProcessInfoValid::EncodeUsageValid
-                    ) {
-                        Some(nvtop_proc.encode_usage as f32)
-                    } else {
-                        None
-                    },
-                    decode_usage_percent: if gpu_info_valid!(
-                        nvtop_proc,
-                        GpuInfoProcessInfoValid::DecodeUsageValid
-                    ) {
-                        Some(nvtop_proc.decode_usage as f32)
-                    } else {
-                        None
-                    },
-                };
-                gpu.processes.insert(nvtop_proc.pid as u32, process);
+                    let process = Process {
+                        kind: match nvtop_proc.r#type {
+                            GpuProcessType::GRAPHICAL => Some(ProcessKind::Graphical as i32),
+                            GpuProcessType::COMPUTE => Some(ProcessKind::Compute as i32),
+                            GpuProcessType::GRAPHICAL_COMPUTE => {
+                                Some(ProcessKind::GraphicalCompute as i32)
+                            }
+                            _ => None,
+                        },
+                        memory_usage_bytes: if gpu_info_valid!(
+                            nvtop_proc,
+                            GpuInfoProcessInfoValid::GpuMemoryUsageValid
+                        ) {
+                            Some(nvtop_proc.gpu_memory_usage)
+                        } else {
+                            None
+                        },
+                        gpu_usage_percent: if gpu_info_valid!(
+                            nvtop_proc,
+                            GpuInfoProcessInfoValid::GpuUsageValid
+                        ) {
+                            Some(nvtop_proc.gpu_usage as f32)
+                        } else {
+                            None
+                        },
+                        encode_usage_percent: if gpu_info_valid!(
+                            nvtop_proc,
+                            GpuInfoProcessInfoValid::EncodeUsageValid
+                        ) {
+                            Some(nvtop_proc.encode_usage as f32)
+                        } else {
+                            None
+                        },
+                        decode_usage_percent: if gpu_info_valid!(
+                            nvtop_proc,
+                            GpuInfoProcessInfoValid::DecodeUsageValid
+                        ) {
+                            Some(nvtop_proc.decode_usage as f32)
+                        } else {
+                            None
+                        },
+                    };
+                    gpu.processes.insert(nvtop_proc.pid as u32, process);
+                }
             }
         }
     }

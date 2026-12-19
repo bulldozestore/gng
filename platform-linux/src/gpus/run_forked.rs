@@ -32,7 +32,10 @@ use std::os::unix::net::UnixStream;
 
 use anyhow::anyhow;
 use nix::{
-    sys::wait::waitpid,
+    sys::{
+        signal::{kill, Signal},
+        wait::waitpid,
+    },
     unistd::{fork, ForkResult},
 };
 use serde::{de::DeserializeOwned, Serialize};
@@ -45,30 +48,40 @@ where
     let (rx, mut tx) = UnixStream::pair()?;
     rx.set_read_timeout(Some(std::time::Duration::from_secs(1)))?;
     tx.set_write_timeout(Some(std::time::Duration::from_secs(1)))?;
-    let mut rx = BufReader::new(rx);
 
     match fork()? {
         ForkResult::Parent { child } => {
-            log::debug!("Waiting for message from child");
+            // Close write end in parent so EOF is observed immediately if the child exits/crashes.
+            drop(tx);
+            let mut rx = BufReader::new(rx);
 
-            let mut size_buf = [0u8; size_of::<usize>()];
-            rx.read_exact(&mut size_buf)?;
-            let size = usize::from_ne_bytes(size_buf);
+            let read_result = (|| -> anyhow::Result<Vec<u8>> {
+                let mut size_buf = [0u8; size_of::<usize>()];
+                rx.read_exact(&mut size_buf)?;
+                let size = usize::from_ne_bytes(size_buf);
 
-            let mut data_buf = vec![0u8; size];
-            rx.read_exact(&mut data_buf)?;
+                let mut data_buf = vec![0u8; size];
+                rx.read_exact(&mut data_buf)?;
+                Ok(data_buf)
+            })();
 
+            if read_result.is_err() {
+                // Ensure a hung child does not block waitpid indefinitely or remain as a zombie.
+                let _ = kill(child, Signal::SIGKILL);
+            }
+            let _ = waitpid(child, None);
+
+            let data_buf = read_result?;
             log::debug!("Received {} data bytes from child", data_buf.len());
-
-            waitpid(child, None)?;
 
             bitcode::deserialize::<Result<T, String>>(&data_buf)
                 .map_err(|err| anyhow!(err))
                 .and_then(|res| res.map_err(|err| anyhow!(err)))
         }
         ForkResult::Child => {
+            // Do not call log::* after fork() in a multithreaded process (may deadlock on logger lock).
+            drop(rx);
             let response = f();
-            log::debug!("Sending response to parent: {response:?}");
 
             let send_result = (|| {
                 let data = bitcode::serialize(&response)?;
@@ -81,7 +94,6 @@ where
                 Ok(()) => 0,
                 Err(_) => 1,
             };
-            log::debug!("Exiting child with code {exit_code}");
             std::process::exit(exit_code);
         }
     }
