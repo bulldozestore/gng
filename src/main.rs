@@ -320,8 +320,8 @@ fn serve(socket: nng::nng_socket, stop_requested: Arc<AtomicBool>) -> magpie_pla
                 continue;
             }
             nng::NNG_ECLOSED => {
-                log::error!("Failed to read message: The socket is not open");
-                continue;
+                log::error!("Failed to read message: The socket is not open, stopping server");
+                break;
             }
             nng::NNG_EINVAL => {
                 log::error!("Failed to read message: An invalid set of flags was specified");
