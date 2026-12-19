@@ -37,7 +37,7 @@ message Cpu {
   required float kernel_usage_percent = 11;
   repeated float core_usage_percent = 12;
   repeated float core_kernel_usage_percent = 13;
-  required uint64 current_frequency_mhz = 14;
+  optional uint64 current_frequency_mhz = 14;
   optional float temperature_celsius = 15;
   required uint64 total_process_count = 16;
   required uint64 total_thread_count = 17;

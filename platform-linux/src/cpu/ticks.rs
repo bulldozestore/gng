@@ -55,10 +55,49 @@ impl Ticks {
         let idle = new_ticks.idle.saturating_sub(self.idle);
         *self = new_ticks;
 
-        let total = (used + kernel + idle) as f32;
+        let total_u64 = used + kernel + idle;
+        if total_u64 == 0 {
+            return (0.0, 0.0);
+        }
+
+        let total = total_u64 as f32;
+        let total_pct = ((used + kernel) as f32 / total * 100.0).clamp(0.0, 100.0);
+        let kernel_pct = (kernel as f32 / total * 100.0).clamp(0.0, 100.0);
         (
-            (used + kernel) as f32 / total * 100.0,
-            kernel as f32 / total * 100.0,
+            if total_pct.is_finite() {
+                total_pct
+            } else {
+                0.0
+            },
+            if kernel_pct.is_finite() {
+                kernel_pct
+            } else {
+                0.0
+            },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Ticks;
+
+    #[test]
+    fn zero_delta_does_not_produce_nan() {
+        let mut ticks = Ticks::default();
+        let line = "cpu  100 0 50 850 0 0 0 0 0 0";
+        let (total1, kernel1) = ticks.update(line);
+        assert!(total1.is_finite() && kernel1.is_finite());
+
+        // Identical sample -> zero delta -> must be 0.0, not NaN
+        let (total2, kernel2) = ticks.update(line);
+        assert_eq!((total2, kernel2), (0.0, 0.0));
+    }
+
+    #[test]
+    fn empty_or_malformed_line_returns_zero() {
+        let mut ticks = Ticks::default();
+        assert_eq!(ticks.update(""), (0.0, 0.0));
+        assert_eq!(ticks.update("cpu  bad data"), (0.0, 0.0));
     }
 }
