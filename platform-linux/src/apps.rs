@@ -239,7 +239,6 @@ impl magpie_platform::apps::AppCache for AppCache {
                 }
             } else {
                 let svgpath = lookup(&icon)
-                    .force_svg()
                     .with_cache()
                     .with_size(64)
                     .with_theme(&default_theme_gtk().unwrap_or("hicolor".to_string()))

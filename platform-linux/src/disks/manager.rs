@@ -148,7 +148,9 @@ impl magpie_platform::disks::DisksManager for DisksManager {
             Ok(_) => Ok(()),
             Err(e) => {
                 log::error!("Failed to eject {id}: {e}");
-                Ok(())
+                Err(DisksResponseErrorEjectFailed {
+                    blockers: Vec::new(),
+                })
             }
         }
     }
