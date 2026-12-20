@@ -278,12 +278,8 @@ else
                     fi
                 fi
             elif [ -n "$(getcap "$target_nethogs" 2>/dev/null)" ]; then
-                # No backup exists; only strip if binary actually had caps set
-                if setcap -r "$target_nethogs"; then
-                    rm -f "$nethogs_bin_record"
-                else
-                    fail "Failed to remove capabilities from $target_nethogs."
-                fi
+                # Never strip pre-existing capabilities without a Coruja backup proving ownership.
+                fail "No capability backup found at $nethogs_caps_backup; preserving existing capabilities on $target_nethogs."
             else
                 rm -f "$nethogs_bin_record"
             fi
